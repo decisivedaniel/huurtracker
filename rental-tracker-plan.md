@@ -312,6 +312,7 @@ each morning ("Tracker alive, 96 checks, 2 new matches"). It is a counter in
 | Plan | Implementation | Why |
 |---|---|---|
 | `seen(id, published_at, first_seen, notified)` | the same four columns plus title/price/url/postcode/city/surface/bedrooms/available/image and a `matched` flag | `/list` and `/status` need the details of a home, the plan only kept the id |
+| every listing is stored with all its details | only the *matching* homes keep their details, the others keep the id alone (~120 vs ~530 bytes) and are pruned after `keep_days` (default 30) | the site publishes ~8 homes a day, the id is all the dedup needs, and a home that fell out of the newest-30 window is never scanned again |
 | seed = pages 1-3 | seed = every page of both feeds (41 requests, one time) | the summary has to report the real number of matching homes (56), not only the newest 30 |
 | catch-up = `ceil(gap / interval)` pages | `ceil(gap / interval) x pages` pages, capped at 30 | one cycle scans `pages` pages, so one missed cycle means `pages` missed pages |
 | token in `config.json` | token in `config.json` **or** in `token.secret` | keeps the secret out of the file that is edited by the commands |

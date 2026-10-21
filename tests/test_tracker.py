@@ -56,6 +56,58 @@ class StoreTests(unittest.TestCase):
         rows = self.store.recent_matches(10)
         self.assertEqual(len(rows), 10)
 
+    def test_id_only_rows_keep_no_details(self):
+        item = make_listing("u-1", "Appartement Straat 1", "1.050")
+        item["price"] = 1050.0
+        self.store.upsert(item, notified=0, matched=0, details=False)
+        row = self.store.conn.execute("SELECT * FROM seen WHERE object_id = 'u-1'").fetchone()
+        self.assertIsNotNone(row["object_id"])
+        self.assertIsNone(row["title"])
+        self.assertIsNone(row["url"])
+        self.assertIsNone(row["image"])
+        self.assertIsNone(row["price"])
+        # the id is enough for the dedup
+        self.assertIn("u-1", self.store.known_ids())
+
+    def test_details_are_filled_in_later(self):
+        item = make_listing("u-1", "Appartement Straat 1", "1.050")
+        item["price"] = 1050.0
+        self.store.upsert(item, notified=0, matched=0, details=False)
+        self.store.upsert(item, notified=1, matched=1)
+        row = self.store.conn.execute("SELECT * FROM seen WHERE object_id = 'u-1'").fetchone()
+        self.assertEqual(row["title"], "Appartement Straat 1")
+        self.assertEqual(row["price"], 1050.0)
+        self.assertEqual(row["notified"], 1)
+
+    def test_prune_drops_old_id_only_rows_but_keeps_the_matches(self):
+        old = time.time() - 60 * 86400
+        keep = make_listing("u-old", "Appartement Oud", "1.050")
+        keep["price"] = 1050.0
+        keep["first_seen"] = old
+        self.store.upsert(keep, notified=0, matched=0, details=False)
+        match = make_listing("u-match", "Appartement Match", "1.050")
+        match["price"] = 1050.0
+        match["first_seen"] = old
+        self.store.upsert(match, notified=1, matched=1)
+        fresh = make_listing("u-fresh", "Appartement Nieuw", "1.050")
+        fresh["price"] = 1050.0
+        fresh["first_seen"] = time.time()
+        self.store.upsert(fresh, notified=0, matched=0, details=False)
+
+        removed = self.store.prune(30)
+        self.assertEqual(removed, 1)
+        self.assertNotIn("u-old", self.store.known_ids())
+        self.assertIn("u-match", self.store.known_ids())
+        self.assertIn("u-fresh", self.store.known_ids())
+
+    def test_prune_can_be_switched_off(self):
+        item = make_listing("u-1", "Appartement Straat 1", "1.050")
+        item["price"] = 1050.0
+        item["first_seen"] = time.time() - 400 * 86400
+        self.store.upsert(item, notified=0, matched=0, details=False)
+        self.assertEqual(self.store.prune(0), 0)
+        self.assertIn("u-1", self.store.known_ids())
+
 
 class ConfigTests(unittest.TestCase):
     def setUp(self):

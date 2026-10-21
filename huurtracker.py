@@ -86,6 +86,7 @@ DEFAULT_CONFIG = {
     "scrape_off": False,
     "heartbeat": True,
     "heartbeat_hour": 8,
+    "keep_days": 30,
 }
 
 log = logging.getLogger("huurtracker")
@@ -481,6 +482,7 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE INDEX IF NOT EXISTS seen_prune ON seen (matched, first_seen);
 """
 
 
@@ -521,7 +523,13 @@ class Store:
         rows = self.conn.execute("SELECT object_id FROM seen").fetchall()
         return {row["object_id"] for row in rows}
 
-    def upsert(self, item: dict, notified: int = 0, matched: int = 0) -> None:
+    def upsert(self, item: dict, notified: int = 0, matched: int = 0, details: bool = True) -> None:
+        """Remember a listing.
+
+        `details=False` stores just the id (and the timestamps). That is all the
+        dedup needs for a listing that does not match the filter, and it keeps
+        the table small: a full row is ~530 bytes, an id-only row ~120.
+        """
         self.conn.execute(
             "INSERT INTO seen (object_id, published_at, first_seen, notified, matched, title,"
             " price, url, postcode, city, surface, bedrooms, available, image)"
@@ -530,28 +538,49 @@ class Store:
             " published_at = excluded.published_at,"
             " notified = max(seen.notified, excluded.notified),"
             " matched = excluded.matched,"
-            " title = excluded.title, price = excluded.price, url = excluded.url,"
-            " postcode = excluded.postcode, city = excluded.city,"
-            " surface = excluded.surface, bedrooms = excluded.bedrooms,"
-            " available = excluded.available, image = excluded.image",
+            " title = coalesce(excluded.title, seen.title),"
+            " price = coalesce(excluded.price, seen.price),"
+            " url = coalesce(excluded.url, seen.url),"
+            " postcode = coalesce(excluded.postcode, seen.postcode),"
+            " city = coalesce(excluded.city, seen.city),"
+            " surface = coalesce(excluded.surface, seen.surface),"
+            " bedrooms = coalesce(excluded.bedrooms, seen.bedrooms),"
+            " available = coalesce(excluded.available, seen.available),"
+            " image = coalesce(excluded.image, seen.image)",
             (
                 item["object_id"],
                 item.get("published_at"),
                 item.get("first_seen") or time.time(),
                 notified,
                 matched,
-                item.get("title"),
-                item.get("price"),
-                item.get("url"),
-                item.get("postcode"),
-                item.get("city"),
-                item.get("surface"),
-                item.get("bedrooms"),
-                item.get("available"),
-                item.get("image"),
+                item.get("title") if details else None,
+                item.get("price") if details else None,
+                item.get("url") if details else None,
+                item.get("postcode") if details else None,
+                item.get("city") if details else None,
+                item.get("surface") if details else None,
+                item.get("bedrooms") if details else None,
+                item.get("available") if details else None,
+                item.get("image") if details else None,
             ),
         )
         self.conn.commit()
+
+    def prune(self, keep_days: int) -> int:
+        """Drop the id-only rows of listings that fell out of the scan window.
+
+        A listing that is not in the newest pages anymore is never scanned
+        again, so its dedup row is dead weight. Rows of listings that matched
+        are kept: they are the history behind /list.
+        """
+        if keep_days <= 0:
+            return 0
+        cutoff = time.time() - keep_days * 86400
+        cursor = self.conn.execute(
+            "DELETE FROM seen WHERE matched = 0 AND first_seen < ?", (cutoff,)
+        )
+        self.conn.commit()
+        return cursor.rowcount or 0
 
     def count_matched(self, price_min, price_max) -> int:
         query = "SELECT COUNT(*) FROM seen WHERE price IS NOT NULL"
@@ -837,7 +866,9 @@ def seed_database(cfg: dict, store: Store):
     matches = [item for item in listings if matches_filter(cfg, item)]
     for item in listings:
         item["first_seen"] = now
-        store.upsert(item, notified=0, matched=1 if matches_filter(cfg, item) else 0)
+        matched = 1 if matches_filter(cfg, item) else 0
+        # only the matching homes need their details, the rest just need an id
+        store.upsert(item, notified=0, matched=matched, details=bool(matched))
     store.meta_set("seeded", 1)
     store.meta_set("last_run", now)
     store.meta_set("last_success", now)
@@ -891,8 +922,8 @@ def run_cycle(cfg: dict, store: Store, force: bool = False):
         if matches_filter(cfg, item):
             new_matches.append(item)
         else:
-            # remember it, but it is not a notification candidate
-            store.upsert(item, notified=0, matched=0)
+            # remember the id (for the dedup), the details are not needed
+            store.upsert(item, notified=0, matched=0, details=False)
 
     match_count = sum(1 for item in listings if matches_filter(cfg, item))
     store.meta_set("last_match_count", match_count)
@@ -920,8 +951,23 @@ def run_cycle(cfg: dict, store: Store, force: bool = False):
     store.bump("new_matches", sent)
     store.meta_set("last_run", now)
     store.meta_set("last_success", now)
+    prune_if_due(cfg, store, now)
     log.info("check done: %s scanned, %s matching, %s new, %s sent", len(listings), match_count, len(new_matches), sent)
     return {"seeded": False, "scanned": len(listings), "matches": match_count, "new": len(new_matches), "sent": sent}
+
+
+def prune_if_due(cfg: dict, store: Store, now: float) -> None:
+    """Once a day drop the dedup rows that can no longer be needed."""
+    keep_days = int(cfg.get("keep_days") or 0)
+    if keep_days <= 0:
+        return
+    today = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+    if store.meta_get("last_prune_date") == today:
+        return
+    removed = store.prune(keep_days)
+    store.meta_set("last_prune_date", today)
+    if removed:
+        log.info("pruned %s old listing row(s) (kept %s days)", removed, keep_days)
 
 
 def send_heartbeat(cfg: dict, store: Store, now: float) -> None:

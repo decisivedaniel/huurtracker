@@ -119,6 +119,24 @@ loop, 10-second tick:
 
 Request volume: ~24 requests/hour during the day, ~6 at night, roughly 600 a day.
 
+### How much data is stored
+
+The site publishes roughly **8 new homes a day**, so the database is not a problem -
+but it does not need to keep everything either:
+
+| Row | Content | Size | Kept |
+|---|---|---|---|
+| matching home | id, title, price, url, address, photo, availability | ~530 bytes | forever (this is the history behind `/list`) |
+| non-matching home | id + timestamps only | ~120 bytes | `keep_days` (default 30) |
+
+Only the id is needed to recognise a home that was already seen, so the details of
+the non-matching homes are not stored at all. Their rows are dropped once a day
+after `keep_days` - by then the home has fallen out of the newest-30 window and
+would never be scanned again.
+
+That keeps `state.db` at roughly **60-130 KB** instead of growing without bound.
+Set `"keep_days": 0` in `config.json` to keep the id rows forever.
+
 ## Tests
 
 The test suite is offline: it runs against a mock listing site and a mock

@@ -20,6 +20,6 @@ while true; do
     if [ "$HUURTRACKER_NO_RESTART" = "1" ]; then
         exit $status
     fi
-    echo "[run.sh] huurtracker exited with status $status - restarting in 10s"
-    sleep 10
+    echo "[run.sh] huurtracker exited with status $status - restarting in 60s"
+    sleep 60
 done

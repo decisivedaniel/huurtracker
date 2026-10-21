@@ -146,6 +146,30 @@ class DetectionTests(unittest.TestCase):
         listings = self.tracker.scan_feed("utrecht", 5, time.time())
         self.assertEqual(len(listings), 25)
 
+    def test_only_the_matching_homes_keep_their_details(self):
+        self.tracker.run_cycle(self.cfg, self.store)
+        matched = self.store.conn.execute(
+            "SELECT COUNT(*) FROM seen WHERE title IS NOT NULL").fetchone()[0]
+        total = self.store.conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
+        self.assertEqual(matched, 3)
+        self.assertEqual(total, 5)
+        # /list still works, it only needs the matching rows
+        rows = self.store.recent_matches(10)
+        self.assertEqual(len(rows), 3)
+
+    def test_old_rows_are_pruned(self):
+        self.tracker.run_cycle(self.cfg, self.store)
+        self.store.meta_set("last_prune_date", "")
+        self.cfg["keep_days"] = 30
+        # pretend everything was seen long ago
+        self.store.conn.execute("UPDATE seen SET first_seen = ?", (time.time() - 90 * 86400,))
+        self.store.conn.commit()
+        self.tracker.prune_if_due(self.cfg, self.store, time.time())
+        left = self.store.conn.execute("SELECT COUNT(*) FROM seen").fetchone()[0]
+        matched = self.store.conn.execute("SELECT COUNT(*) FROM seen WHERE matched = 1").fetchone()[0]
+        self.assertEqual(left, matched)
+        self.assertEqual(matched, 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
