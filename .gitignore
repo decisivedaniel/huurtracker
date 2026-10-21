@@ -1,0 +1,9 @@
+# runtime state and secrets - never commit these
+config.json
+state.db
+state.db-journal
+log.txt
+log.txt.*
+*.pyc
+__pycache__/
+*.secret

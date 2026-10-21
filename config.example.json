@@ -1,0 +1,21 @@
+{
+  "bot_token": "",
+  "chat_id": null,
+  "gemeenten": ["utrecht", "amsterdam"],
+  "price_min": 800,
+  "price_max": 1300,
+  "only_direct_available": false,
+  "interval_minutes": 15,
+  "quiet_hours": {
+    "enabled": true,
+    "start": "23:00",
+    "end": "07:00",
+    "interval_minutes": 60
+  },
+  "quiet_mute": false,
+  "pages": 3,
+  "paused": false,
+  "scrape_off": false,
+  "heartbeat": true,
+  "heartbeat_hour": 8
+}
