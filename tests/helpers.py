@@ -22,11 +22,11 @@ if str(REPO_ROOT) not in sys.path:
 DEFAULT_CONFIG = {
     "bot_token": "123:ABC",
     "chat_id": 42,
-    "gemeenten": ["utrecht", "amsterdam"],
+    "gemeenten": ["utrecht", "amsterdam", "rotterdam"],
     "price_min": 800,
     "price_max": 1300,
     "interval_minutes": 15,
-    "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00", "interval_minutes": 60},
+    "quiet_hours": {"enabled": True, "start": "18:00", "end": "07:00"},
     "pages": 3,
 }
 

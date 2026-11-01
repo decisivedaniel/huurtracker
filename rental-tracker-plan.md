@@ -16,11 +16,11 @@ and get a Telegram push within ~15 minutes of a listing going live.
 |---|---|
 | Runner | Termux on Android, `tmux` session, auto-restarts on boot |
 | Notifications | Telegram bot (`sendPhoto` + inline button -> listing) |
-| Feeds | `ikwilhuren.nu/aanbod/utrecht` + `/aanbod/amsterdam` (10 km radius each) |
+| Feeds | `ikwilhuren.nu/aanbod/utrecht` + `/aanbod/amsterdam` + `/aanbod/rotterdam` (10 km radius each) |
 | Rent filter | EUR 800 < rent < EUR 1.300 -> currently 56 matching homes |
 | Availability | both `Direct beschikbaar` and `Beschikbaar vanaf ...` |
 | Interval | 15 min base, **live-adjustable** via `/interval` |
-| Quiet hours | 23:00 -> 07:00 -> 60 min interval; **alerts still fire at night** |
+| Off hours | 18:00 -> 07:00 -> **no checks at all** (agencies publish nothing then) |
 | Dependencies | Python **stdlib only** (no pip, nothing to break on Termux) |
 
 ---
@@ -50,7 +50,7 @@ With `?sort=aanbodDESC` those badges are absent - a different ordering entirely.
 ### 2.3 `/aanbod/<slug>` is a 10 km radius search, not a municipality filter
 
 The card shows `postcode + city - XKm.`, so each gemeente slug searches a radius
-around that place. Actual coverage of the two feeds:
+around that place. Actual coverage of the feeds:
 
 | Feed | Cities covered |
 |---|---|
@@ -115,12 +115,12 @@ Match counts under various caps:
 {
   "bot_token": "123456:ABC...",
   "chat_id": 987654321,
-  "gemeenten": ["utrecht", "amsterdam"],
+  "gemeenten": ["utrecht", "amsterdam", "rotterdam"],
   "price_min": 800,
   "price_max": 1300,
   "only_direct_available": false,
   "interval_minutes": 15,
-  "quiet_hours": { "start": "23:00", "end": "07:00", "interval_minutes": 60 },
+  "quiet_hours": { "enabled": true, "start": "18:00", "end": "07:00" },
   "quiet_mute": false,
   "pages": 3
 }
@@ -135,14 +135,13 @@ no Termux restart needed. The scheduler re-reads the config every tick.
 
 | Command | Effect |
 |---|---|
-| `/status` | last check - next check - interval now vs. at night - cap - live match count - quiet window |
+| `/status` | last check - next check - interval - live match count - off-hours window |
 | `/interval 30` - `/interval 2h` | set base interval (1-1440 min), live |
 | `/interval` | show current interval |
 | `/interval off` | pause scraping (notifications stop too) |
-| `/quiet` | show the night window |
-| `/quiet 22:00-06:00` | set the night window |
-| `/quiet off` | disable night mode |
-| `/quietinterval 30` | set the night-time interval (default 60) |
+| `/quiet` | show the off-hours window (default 18:00-07:00) |
+| `/quiet 22:00-06:00` | set the off-hours window |
+| `/quiet off` | check day and night |
 | `/price 800-1500` | change the rent filter live |
 | `/run` | force an immediate check |
 | `/list` | last 10 homes found |
@@ -173,21 +172,23 @@ Telegram's per-chat rate limit.
 loop, 10-second tick:
     cfg = load_config()                       # re-read every tick -> instant command effect
     if cfg.paused:                sleep; continue
-    eff = effective_interval(cfg, now)        # quiet-window aware, wraps midnight
+    if in_quiet_window(cfg, now): sleep; continue   # off hours: no checks
+    eff = effective_interval(cfg, now)
     if now >= last_run + eff:  run_once(cfg); last_run = now
     if now >= last_poll + 30s: handle_commands(cfg); last_poll = now
 ```
 
-The next check is always `last_run + effective_interval(now)`, so entering or
-leaving the quiet window reschedules itself automatically.
+After the off-hours window ends the loop checks immediately and then returns to
+the normal interval.
 
-**Quiet hours**
+**Off hours**
 
-- Window `23:00 -> 07:00` wraps midnight - handle explicitly:
+- Window `18:00 -> 07:00` wraps midnight - handle explicitly:
   `in_quiet = start <= now < end` if `start < end`, else `now >= start or now < end`.
-- Inside the window the effective interval is `max(base, quiet_interval)`;
-  outside it is the base interval.
-- `quiet_mute: false` -> alerts still fire at night; night mode only slows *checking*.
+- Inside the window nothing is scanned at all: agencies publish no new homes
+  after work hours.
+- The overnight gap is excluded from the catch-up calculation, so the first
+  morning check is a normal one rather than a 30-page sweep.
 - Local time comes from the phone's clock (Termux inherits the Android system
   timezone) - no `tzdata` package needed.
 
@@ -195,7 +196,7 @@ leaving the quiet window reschedules itself automatically.
 
 ## 6. New-listing detection
 
-1. Scan pages 1-3 of both feeds per cycle (30 newest each).
+1. Scan pages 1-3 of all feeds per cycle (30 newest each).
 2. Apply the price cap (and availability filter if enabled).
 3. Diff the object IDs against `state.db`.
 4. Unseen -> notify -> **then** mark as seen. A Telegram outage must never

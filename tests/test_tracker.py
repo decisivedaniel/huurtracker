@@ -121,8 +121,9 @@ class ConfigTests(unittest.TestCase):
         (self.home.path / "config.json").write_text(json.dumps({"bot_token": "x"}), encoding="utf-8")
         cfg = self.tracker.load_config()
         self.assertEqual(cfg["interval_minutes"], 15)
-        self.assertEqual(cfg["quiet_hours"]["interval_minutes"], 60)
-        self.assertEqual(cfg["gemeenten"], ["utrecht", "amsterdam"])
+        self.assertEqual(cfg["quiet_hours"]["start"], "18:00")
+        self.assertEqual(cfg["quiet_hours"]["end"], "07:00")
+        self.assertEqual(cfg["gemeenten"], ["utrecht", "amsterdam", "rotterdam"])
 
     def test_broken_config_falls_back(self):
         (self.home.path / "config.json").write_text("{not json", encoding="utf-8")
@@ -202,11 +203,7 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(self.cfg["quiet_hours"]["enabled"])
         self.command("/quiet off")
         self.assertFalse(self.cfg["quiet_hours"]["enabled"])
-        self.assertIn("Quiet window", self.command("/quiet"))
-
-    def test_quietinterval(self):
-        self.command("/quietinterval 45")
-        self.assertEqual(self.cfg["quiet_hours"]["interval_minutes"], 45)
+        self.assertIn("Off hours", self.command("/quiet"))
 
     def test_price(self):
         self.command("/price 900-1400")

@@ -13,7 +13,8 @@ class LoopTests(unittest.TestCase):
     def setUp(self):
         self.site = MockSite()
         self.telegram = MockTelegram()
-        self.home = TempHome()
+        # the loop must not depend on the wall clock: never run this test off hours
+        self.home = TempHome({"quiet_hours": {"enabled": False}})
         self.site.listings["utrecht"] = [
             make_listing("u-1", "Appartement Straat 1", "1.050"),
         ]

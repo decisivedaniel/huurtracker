@@ -61,14 +61,13 @@ the scheduler re-reads the config on every tick.
 
 | Command | Effect |
 |---|---|
-| `/status` | last check - next check - interval now vs. at night - cap - match count - quiet window |
+| `/status` | last check - next check - interval - match count - off-hours window |
 | `/interval` | show the current interval |
 | `/interval 30` - `/interval 2h` | set the base interval (1-1440 min), live |
 | `/interval off` | stop scraping (and the alerts with it) |
-| `/quiet` | show the night window |
-| `/quiet 22:00-06:00` | set the night window |
-| `/quiet off` | disable night mode |
-| `/quietinterval 30` | minutes between checks at night (default 60) |
+| `/quiet` | show the off-hours window (default 18:00-07:00) |
+| `/quiet 22:00-06:00` | set the off-hours window |
+| `/quiet off` | check day and night |
 | `/price 800-1500` | change the rent filter, live |
 | `/price off` | no rent filter |
 | `/mutenight on\|off` | silence the alerts at night (default: they still fire) |
@@ -98,15 +97,16 @@ message with one button per home.
 loop, 10-second tick:
     cfg = load_config()                     # re-read every tick -> instant command effect
     if cfg.paused or cfg.scrape_off:        sleep; continue
-    eff = effective_interval(cfg, now)      # quiet-window aware, wraps midnight
+    if in_quiet_window(cfg, now):           sleep; continue   # off hours: no checks
+    eff = effective_interval(cfg, now)
     if now >= last_run + eff:               run_once(cfg); last_run = now
     if now >= last_poll + 30s:               handle_commands(cfg); last_poll = now
 ```
 
-- **Feeds:** `ikwilhuren.nu/aanbod/utrecht` and `/aanbod/amsterdam` (a 10 km radius
-  each). The bare gemeente url is already sorted newest-first - the `sort` parameter
-  changes the order and must not be used.
-- **Scan:** 3 pages per feed per cycle (30 newest), 6 requests per cycle.
+- **Feeds:** `ikwilhuren.nu/aanbod/utrecht`, `/aanbod/amsterdam` and
+  `/aanbod/rotterdam` (a 10 km radius each). The bare gemeente url is already
+  sorted newest-first - the `sort` parameter changes the order and must not be used.
+- **Scan:** 3 pages per feed per cycle (30 newest), 9 requests per cycle.
 - **Catch-up:** after a reboot or sleep gap the scan grows to
   `missed_cycles x pages` (capped at 30 pages per feed), so nothing is missed.
 - **First run** seeds the database silently and sends one summary instead of 56
@@ -114,10 +114,11 @@ loop, 10-second tick:
 - **Delivery is the commit:** a listing is only marked as seen *after* Telegram
   accepted it. A Telegram outage means the listing is retried on the next cycle,
   never silently swallowed.
-- **Quiet hours** (23:00 -> 07:00 by default) only slow the *checking* down to
-  60 minutes. Alerts still fire at night unless `/mutenight on` is set.
+- **Off hours** (18:00 -> 07:00 by default) skip *all* scanning, because the
+  agencies publish no new homes then. After 07:00 the tracker resumes with a
+  normal check; the overnight gap does not trigger a huge catch-up scan.
 
-Request volume: ~24 requests/hour during the day, ~6 at night, roughly 600 a day.
+Request volume: ~36 requests/hour while checking, roughly 470 a day.
 
 ### How much data is stored
 
@@ -160,7 +161,7 @@ python3 huurtracker.py --selftest   # validate the parser against the live site
 | Symptom | Fix |
 |---|---|
 | No notifications | `/status` - check the state, the interval and the rent filter |
-| Nothing is checked at night | the quiet window slows the checks down, the alerts still fire |
+| Nothing is checked at night | intended: the off-hours window (18:00-07:00) skips all scans |
 | The tracker stopped after a reboot | install Termux:Boot and `~/.termux/boot/start.sh` |
 | Telegram says "bot is blocked" | unblock the bot, the tracker retries on the next cycle |
 | The price filter looks wrong | Dutch prices use a dot: `EUR 1.680,-` is 1680 euros |

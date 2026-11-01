@@ -34,7 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # --------------------------------------------------------------------------- paths
@@ -69,16 +69,15 @@ CAPTION_LIMIT = 1024       # Telegram's photo caption limit
 DEFAULT_CONFIG = {
     "bot_token": "",
     "chat_id": None,
-    "gemeenten": ["utrecht", "amsterdam"],
+    "gemeenten": ["utrecht", "amsterdam", "rotterdam"],
     "price_min": 800,
     "price_max": 1300,
     "only_direct_available": False,
     "interval_minutes": 15,
     "quiet_hours": {
         "enabled": True,
-        "start": "23:00",
+        "start": "18:00",
         "end": "07:00",
-        "interval_minutes": 60,
     },
     "quiet_mute": False,
     "pages": 3,
@@ -241,14 +240,63 @@ def in_quiet_window(quiet_hours: dict, ts: float = None) -> bool:
 
 
 def effective_interval(cfg: dict, ts: float = None) -> int:
-    """Base interval, slowed down inside the quiet window."""
+    """The check interval in minutes. Off-hours are handled by the scheduler."""
     base = int(cfg.get("interval_minutes") or 15)
-    if base <= 0:
-        base = 15
-    if in_quiet_window(cfg.get("quiet_hours") or {}, ts):
-        quiet = int((cfg.get("quiet_hours") or {}).get("interval_minutes") or 60)
-        return max(base, quiet)
-    return base
+    return base if base > 0 else 15
+
+
+def should_scan(cfg: dict, ts: float = None) -> bool:
+    """Off hours are not checked at all: no new homes are posted then."""
+    return not in_quiet_window(cfg.get("quiet_hours") or {}, ts)
+
+
+def quiet_window_end(quiet_hours: dict, ts: float) -> float:
+    """Timestamp at which the quiet window around ts ends."""
+    start = parse_hhmm(quiet_hours.get("start"))
+    end = parse_hhmm(quiet_hours.get("end"))
+    if start is None or end is None or start == end:
+        return ts
+    moment = datetime.fromtimestamp(ts)
+    current = moment.hour * 60 + moment.minute
+    end_moment = moment.replace(hour=end // 60, minute=end % 60, second=0, microsecond=0)
+    if start < end:
+        if start <= current < end:
+            return end_moment.timestamp()
+        return (end_moment + timedelta(days=1)).timestamp()
+    if current < end:
+        return end_moment.timestamp()
+    return (end_moment + timedelta(days=1)).timestamp()
+
+
+def active_seconds(cfg: dict, start: float, end: float) -> float:
+    """Seconds between start and end, excluding the off-hours windows."""
+    if end <= start:
+        return 0.0
+    quiet = cfg.get("quiet_hours") or {}
+    start_min = parse_hhmm(quiet.get("start"))
+    end_min = parse_hhmm(quiet.get("end"))
+    if (not quiet.get("enabled", True) or start_min is None
+            or end_min is None or start_min == end_min):
+        return end - start
+
+    total = end - start
+    day = datetime.fromtimestamp(start).date()
+    last_day = datetime.fromtimestamp(end).date()
+    while day <= last_day:
+        midnight = datetime(day.year, day.month, day.day).timestamp()
+        if start_min < end_min:
+            windows = [(midnight + start_min * 60, midnight + end_min * 60)]
+        else:
+            windows = [
+                (midnight + start_min * 60, midnight + 86400),
+                (midnight, midnight + end_min * 60),
+            ]
+        for window_start, window_end in windows:
+            overlap = min(end, window_end) - max(start, window_start)
+            if overlap > 0:
+                total -= overlap
+        day += timedelta(days=1)
+    return max(0.0, total)
 
 
 def published_age_text(published_at, now: float) -> str:
@@ -884,7 +932,8 @@ def decide_pages(cfg: dict, store: Store, now: float):
     if not last_success:
         return base
     interval = effective_interval(cfg, now) * 60
-    gap = now - last_success
+    # the overnight gap is not a missed scan: only count hours we actually watch
+    gap = active_seconds(cfg, last_success, now)
     if gap > interval:
         missed = math.ceil(gap / interval)
         pages = min(CATCHUP_MAX_PAGES, max(base, missed * base))
@@ -894,7 +943,7 @@ def decide_pages(cfg: dict, store: Store, now: float):
 
 
 def run_cycle(cfg: dict, store: Store, force: bool = False):
-    """One full check of both feeds."""
+    """One full check of all configured feeds."""
     now = time.time()
     if not store.meta_get("seeded"):
         listings, matches = seed_database(cfg, store)
@@ -1035,13 +1084,16 @@ def parse_quiet_window(text: str):
 
 def status_text(cfg: dict, store: Store, now: float) -> str:
     last_run = store.meta_int("last_run", 0)
-    last_success = store.meta_int("last_success", 0)
     interval = effective_interval(cfg, now)
     quiet = cfg.get("quiet_hours") or {}
-    quiet_interval = int(quiet.get("interval_minutes") or 60)
-    base_interval = int(cfg.get("interval_minutes") or 15)
-    if last_run:
-        next_run = last_run + interval * 60
+    off_hours = not should_scan(cfg, now)
+    if off_hours:
+        next_run = quiet_window_end(quiet, now)
+    else:
+        next_run = (last_run + interval * 60) if last_run else now
+        if not should_scan(cfg, next_run):
+            next_run = quiet_window_end(quiet, next_run)
+    if last_run or off_hours:
         next_text = datetime.fromtimestamp(next_run).strftime("%H:%M")
         in_minutes = max(0, int((next_run - now) // 60))
         next_line = f"{next_text} (in {in_minutes} min)"
@@ -1053,20 +1105,27 @@ def status_text(cfg: dict, store: Store, now: float) -> str:
     else:
         last_line = "never"
     window = (
-        f"{quiet.get('start')}-{quiet.get('end')}"
+        f"{quiet.get('start')}-{quiet.get('end')} (no checks)"
         if quiet.get("enabled", True)
         else "disabled"
     )
     tracked = store.count_matched(cfg.get("price_min"), cfg.get("price_max"))
-    state = "paused" if cfg.get("paused") else ("scraping off" if cfg.get("scrape_off") else "running")
+    if cfg.get("paused"):
+        state = "paused"
+    elif cfg.get("scrape_off"):
+        state = "scraping off"
+    elif off_hours:
+        state = "off hours"
+    else:
+        state = "running"
     return "\n".join(
         [
             "<b>Tracker status</b>",
             "",
             f"Last check: {last_line}",
             f"Next check: {next_line}",
-            f"Interval now: {interval} min | at night: {quiet_interval} min",
-            f"Quiet window: {window}"
+            f"Interval now: {interval} min",
+            f"Off hours: {window}"
             + (" (alerts muted)" if cfg.get("quiet_mute") else ""),
             f"Rent filter: EUR {fmt_price(cfg.get('price_min'))} - EUR {fmt_price(cfg.get('price_max'))}",
             f"Matching homes (last scan): {store.meta_int('last_match_count', 0)}",
@@ -1094,7 +1153,7 @@ def handle_command(cfg: dict, text: str, chat_id, store: Store):
             "I watch ikwilhuren.nu for new homes in "
             + ", ".join(cfg.get("gemeenten") or [])
             + f" between EUR {fmt_price(cfg.get('price_min'))} and EUR {fmt_price(cfg.get('price_max'))}.\n\n"
-            "Commands: /status /interval /quiet /quietinterval /price /run /list /pause /resume\n"
+            "Commands: /status /interval /quiet /price /run /list /pause /resume\n"
             "Type /help for the details.",
             False,
         )
@@ -1106,10 +1165,9 @@ def handle_command(cfg: dict, text: str, chat_id, store: Store):
             "/interval - show the check interval\n"
             "/interval 30 - set it (1-1440 minutes, 2h works too)\n"
             "/interval off - stop checking\n"
-            "/quiet - show the night window\n"
-            "/quiet 22:00-06:00 - set the night window\n"
-            "/quiet off - no night mode\n"
-            "/quietinterval 30 - minutes between checks at night\n"
+            "/quiet - show the off-hours window (no checks then)\n"
+            "/quiet 22:00-06:00 - set the off-hours window\n"
+            "/quiet off - check day and night\n"
             "/price 800-1500 - change the rent filter\n"
             "/price off - no rent filter\n"
             "/mutenight on|off - silence alerts at night\n"
@@ -1142,32 +1200,21 @@ def handle_command(cfg: dict, text: str, chat_id, store: Store):
         if not args:
             state = "on" if quiet.get("enabled", True) else "off"
             return (
-                f"Quiet window: {quiet.get('start')}-{quiet.get('end')} ({state}), "
-                f"checks every {quiet.get('interval_minutes')} min at night.",
+                f"Off hours: {quiet.get('start')}-{quiet.get('end')} ({state}). "
+                "No checks happen in this window.",
                 False,
             )
         if args[0].lower() == "off":
             quiet["enabled"] = False
             cfg["quiet_hours"] = quiet
-            return "Night mode off. Checks run every interval, day and night.", True
+            return "Off hours off. Checks run every interval, day and night.", True
         window = parse_quiet_window(args[0])
         if window is None:
             return "Usage: /quiet 22:00-06:00 | /quiet off", False
         quiet["start"], quiet["end"] = window
         quiet["enabled"] = True
         cfg["quiet_hours"] = quiet
-        return f"Quiet window set to {window[0]}-{window[1]}.", True
-
-    if command == "quietinterval":
-        quiet = cfg.get("quiet_hours") or {}
-        if not args:
-            return f"Quiet interval: {quiet.get('interval_minutes')} min", False
-        minutes = parse_interval(args[0])
-        if minutes is None or not (1 <= minutes <= 1440):
-            return "Usage: /quietinterval 30", False
-        quiet["interval_minutes"] = minutes
-        cfg["quiet_hours"] = quiet
-        return f"Quiet interval set to {minutes} min.", True
+        return f"Off hours set to {window[0]}-{window[1]}. No checks in that window.", True
 
     if command == "price":
         if not args:
@@ -1406,7 +1453,7 @@ def cmd_run(args) -> int:
         while True:
             cfg = load_config()  # re-read every tick: commands take effect at once
             now = time.time()
-            if not cfg.get("paused") and not cfg.get("scrape_off"):
+            if not cfg.get("paused") and not cfg.get("scrape_off") and should_scan(cfg, now):
                 interval = effective_interval(cfg, now)
                 last_run = store.meta_int("last_run", 0)
                 if not last_run or now >= last_run + interval * 60:
@@ -1457,8 +1504,12 @@ def cmd_selftest(args) -> int:
     check("quiet window catches 23:30", in_quiet_window({"enabled": True, "start": "23:00", "end": "07:00"}, midnight))
     check("quiet window catches 06:30", in_quiet_window({"enabled": True, "start": "23:00", "end": "07:00"}, early))
     check("quiet window ignores 12:00", not in_quiet_window({"enabled": True, "start": "23:00", "end": "07:00"}, noon))
-    check("quiet interval slows the night down", effective_interval({"interval_minutes": 15, "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00", "interval_minutes": 60}}, midnight) == 60)
-    check("day interval is the base one", effective_interval({"interval_minutes": 15, "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00", "interval_minutes": 60}}, noon) == 15)
+    off_hours = {"enabled": True, "start": "18:00", "end": "07:00"}
+    evening = datetime.fromtimestamp(now).replace(hour=17, minute=0, second=0, microsecond=0).timestamp()
+    check("off hours skip the check", not should_scan({"quiet_hours": off_hours}, midnight))
+    check("work hours are scanned", should_scan({"quiet_hours": off_hours}, noon))
+    check("off-hours window ends at 07:00", datetime.fromtimestamp(quiet_window_end(off_hours, midnight)).hour == 7)
+    check("overnight gap is not a missed scan", active_seconds({"quiet_hours": off_hours}, evening, evening + 14 * 3600) == 3600)
     check("filter is strict on both ends", not matches_filter({"price_min": 800, "price_max": 1300}, {"price": 800.0}))
     check("filter accepts 1299", matches_filter({"price_min": 800, "price_max": 1300}, {"price": 1299.0}))
     check("filter rejects 1300", not matches_filter({"price_min": 800, "price_max": 1300}, {"price": 1300.0}))
@@ -1470,7 +1521,7 @@ def cmd_selftest(args) -> int:
     # --- live ---------------------------------------------------------------
     print("\nlive check against ikwilhuren.nu:")
     total = 0
-    for gemeente in ("utrecht", "amsterdam"):
+    for gemeente in ("utrecht", "amsterdam", "rotterdam"):
         try:
             body, _ = http_get(feed_url(gemeente, 1))
         except Exception as exc:  # noqa: BLE001
@@ -1494,7 +1545,7 @@ def cmd_selftest(args) -> int:
                 f"    EUR {fmt_price(item['price']):>7}  {item['postcode']} {item['city']:<12} "
                 f"{item['title'][:44]:<46} {item['available']}"
             )
-    check("both feeds returned cards", total >= 2, f"{total} cards")
+    check("all feeds returned cards", total >= 3, f"{total} cards")
 
     print()
     if failures:

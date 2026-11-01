@@ -132,6 +132,7 @@ class DetectionTests(unittest.TestCase):
 
     def test_catchup_scans_more_pages_after_a_gap(self):
         self.tracker.run_cycle(self.cfg, self.store)
+        self.cfg["quiet_hours"]["enabled"] = False
         self.store.meta_set("last_success", time.time() - 3 * 15 * 60 - 60)
         pages = self.tracker.decide_pages(self.cfg, self.store, time.time())
         self.assertGreater(pages, self.cfg["pages"])

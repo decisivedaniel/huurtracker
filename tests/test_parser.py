@@ -5,7 +5,7 @@ No network needed: the card markup comes from the fixture in helpers.py.
 
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from helpers import TempHome, import_tracker, make_listing, render_card
 
@@ -112,18 +112,27 @@ class ParserTests(unittest.TestCase):
         window = {"enabled": False, "start": "23:00", "end": "07:00"}
         self.assertFalse(self.tracker.in_quiet_window(window, self._at(23, 30)))
 
-    def test_effective_interval(self):
+    def test_off_hours_skip_scanning_completely(self):
         cfg = {"interval_minutes": 15,
-               "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00",
-                               "interval_minutes": 60}}
-        self.assertEqual(self.tracker.effective_interval(cfg, self._at(12, 0)), 15)
-        self.assertEqual(self.tracker.effective_interval(cfg, self._at(23, 30)), 60)
+               "quiet_hours": {"enabled": True, "start": "18:00", "end": "07:00"}}
+        self.assertTrue(self.tracker.should_scan(cfg, self._at(12, 0)))
+        self.assertFalse(self.tracker.should_scan(cfg, self._at(18, 0)))
+        self.assertFalse(self.tracker.should_scan(cfg, self._at(23, 30)))
+        self.assertFalse(self.tracker.should_scan(cfg, self._at(6, 59)))
+        self.assertTrue(self.tracker.should_scan(cfg, self._at(7, 0)))
+        self.assertEqual(self.tracker.effective_interval(cfg, self._at(23, 30)), 15)
 
-    def test_effective_interval_never_shrinks(self):
-        cfg = {"interval_minutes": 120,
-               "quiet_hours": {"enabled": True, "start": "23:00", "end": "07:00",
-                               "interval_minutes": 60}}
-        self.assertEqual(self.tracker.effective_interval(cfg, self._at(23, 30)), 120)
+    def test_off_hours_end_and_active_time(self):
+        quiet = {"enabled": True, "start": "18:00", "end": "07:00"}
+        cfg = {"quiet_hours": quiet}
+        evening = self._at(17, 0)
+        ends = datetime.fromtimestamp(self.tracker.quiet_window_end(quiet, evening + 3600))
+        self.assertEqual(ends.hour, 7)
+        self.assertEqual(ends.date(), datetime.fromtimestamp(evening).date() + timedelta(days=1))
+        # 17:00 -> 07:00 next day: only the hour before 18:00 counts
+        self.assertEqual(self.tracker.active_seconds(cfg, evening, evening + 14 * 3600), 3600)
+        quiet["enabled"] = False
+        self.assertEqual(self.tracker.active_seconds(cfg, evening, evening + 14 * 3600), 14 * 3600)
 
     # -- command parsing ---------------------------------------------------
     def test_parse_interval(self):
