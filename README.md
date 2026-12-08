@@ -108,7 +108,7 @@ loop, 10-second tick:
   sorted newest-first - the `sort` parameter changes the order and must not be used.
 - **Scan:** 3 pages per feed per cycle (30 newest), 9 requests per cycle.
 - **Catch-up:** after a reboot or sleep gap the scan grows to
-  `missed_cycles x pages` (capped at 30 pages per feed), so nothing is missed.
+  `missed_cycles x pages` (capped at configurable 5 pages per feed), so nothing is missed.
 - **First run** seeds the database silently and sends one summary instead of 56
   notifications.
 - **Delivery is the commit:** a listing is only marked as seen *after* Telegram
