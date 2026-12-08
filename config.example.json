@@ -17,5 +17,7 @@
   "scrape_off": false,
   "heartbeat": true,
   "heartbeat_hour": 8,
-  "keep_days": 30
-}
+  "keep_days": 30,
+  "catchup_max_pages": 5,
+  "seed_max_pages": 5
+} 

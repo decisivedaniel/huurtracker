@@ -61,8 +61,6 @@ TICK_SECONDS = 10          # scheduler tick
 COMMAND_POLL_SECONDS = 30  # how often we ask Telegram for new commands
 REQUEST_DELAY = 0.3        # courtesy delay between site requests
 TELEGRAM_SLEEP = 1.2       # pause between sends (per-chat rate limit)
-CATCHUP_MAX_PAGES = 5      # plan 6.5: catch-up scan is capped
-SEED_MAX_PAGES = 5         # hard cap for the one-off full scan
 NOTIFY_BATCH = 5           # listings per photo/caption batch
 CAPTION_LIMIT = 1024       # Telegram's photo caption limit
 
@@ -478,7 +476,7 @@ def scan_feed(gemeente: str, pages: int, now: float):
     return listings
 
 
-def scan_feed_all(gemeente: str, now: float):
+def scan_feed_all(gemeente: str, now: float, seed_max_pages: int):
     """Full scan of one feed (used once, to seed the database)."""
     first_url = feed_url(gemeente, 1)
     try:
@@ -486,7 +484,7 @@ def scan_feed_all(gemeente: str, now: float):
     except Exception as exc:  # noqa: BLE001
         log.warning("fetch %s failed: %s", first_url, exc)
         return []
-    total_pages = min(last_page_number(body), SEED_MAX_PAGES)
+    total_pages = min(last_page_number(body), seed_max_pages)
     log.info("%s: %s pages total", gemeente, total_pages)
     listings = list(parse_cards(body, now))
     time.sleep(REQUEST_DELAY)
@@ -910,7 +908,7 @@ def seed_database(cfg: dict, store: Store):
     now = time.time()
     listings = []
     for gemeente in cfg.get("gemeenten") or []:
-        listings.extend(scan_feed_all(gemeente, now))
+        listings.extend(scan_feed_all(gemeente, now, cfg.get("seed_max_pages", 5)))
     matches = [item for item in listings if matches_filter(cfg, item)]
     for item in listings:
         item["first_seen"] = now
@@ -936,7 +934,7 @@ def decide_pages(cfg: dict, store: Store, now: float):
     gap = active_seconds(cfg, last_success, now)
     if gap > interval:
         missed = math.ceil(gap / interval)
-        pages = min(CATCHUP_MAX_PAGES, max(base, missed * base))
+        pages = min(cfg.get("catchup_max_pages", 5), max(base, missed * base))
         log.info("catching up: %.0f min gap -> %s pages per feed", gap / 60, pages)
         return pages
     return base
