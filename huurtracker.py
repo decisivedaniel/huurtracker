@@ -61,8 +61,8 @@ TICK_SECONDS = 10          # scheduler tick
 COMMAND_POLL_SECONDS = 30  # how often we ask Telegram for new commands
 REQUEST_DELAY = 0.3        # courtesy delay between site requests
 TELEGRAM_SLEEP = 1.2       # pause between sends (per-chat rate limit)
-CATCHUP_MAX_PAGES = 30     # plan 6.5: catch-up scan is capped
-SEED_MAX_PAGES = 60        # hard cap for the one-off full scan
+CATCHUP_MAX_PAGES = 5      # plan 6.5: catch-up scan is capped
+SEED_MAX_PAGES = 5         # hard cap for the one-off full scan
 NOTIFY_BATCH = 5           # listings per photo/caption batch
 CAPTION_LIMIT = 1024       # Telegram's photo caption limit
 
